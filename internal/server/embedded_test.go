@@ -23,6 +23,9 @@ func TestNewSPAHandler(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for /, got %d", rec.Code)
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache, no-store, must-revalidate" {
+		t.Errorf("expected Cache-Control 'no-cache, no-store, must-revalidate', got '%s'", cc)
+	}
 	if rec.Body.String() != "<html><body>Root App</body></html>" {
 		t.Errorf("unexpected body for /: %s", rec.Body.String())
 	}

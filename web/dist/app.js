@@ -147,15 +147,65 @@
     if (h > 0) highlightLayer.style.height = h + 'px';
   }
 
-  function updateHighlight() {
+  function syncHighlightDimensions() {
     if (!highlightLayer || !codeEditor) return;
-    highlightLayer.innerHTML = highlightLatex(codeEditor.value);
-    syncHighlightDimensions();
+    const w = codeEditor.clientWidth;
+    const h = codeEditor.clientHeight;
+    if (w > 0) highlightLayer.style.width = w + 'px';
+    if (h > 0) highlightLayer.style.height = h + 'px';
   }
 
   // ----------------------------------------------------------------------------
   // 4. Line Numbers Gutter & Hidden Height Measurement Mirror
   // ----------------------------------------------------------------------------
+  const Core = (typeof window !== 'undefined' && window.EditorCore) || {};
+  const FallbackCache = class {
+    constructor() { this.cache = new Map(); }
+    setWidth() { this.cache.clear(); }
+    invalidateAll() { this.cache.clear(); }
+    has(l) { return this.cache.has(l); }
+    get(l) { return this.cache.get(l) || 20; }
+    getLineHeights(lines, fn) { return fn ? fn(lines) : lines.map(() => 20); }
+  };
+  const FallbackScheduler = class {
+    schedule(fn) { fn(); }
+    flush() {}
+  };
+  const FallbackGutter = class {
+    buildGutterHtml(heights, errors, start = 0, top = 0, bottom = 0) {
+      let h = top > 0 ? `<div style="height:${top}px;"></div>` : '';
+      h += heights.map((_, i) => `<div>${start + i + 1}</div>`).join('');
+      if (bottom > 0) h += `<div style="height:${bottom}px;"></div>`;
+      return h;
+    }
+    shouldUpdate(a, b) { return a !== b; }
+  };
+  const FallbackViewport = class {
+    compute(heights) {
+      return {
+        startIndex: 0,
+        endIndex: heights.length,
+        topOffset: 0,
+        bottomOffset: 0,
+        totalHeight: heights.length * 20
+      };
+    }
+    shouldUpdateOnScroll() { return true; }
+  };
+
+  const LineHeightCacheClass = Core.LineHeightCache || FallbackCache;
+  const RenderSchedulerClass = Core.RenderScheduler || FallbackScheduler;
+  const GutterRendererClass = Core.GutterRenderer || FallbackGutter;
+  const ViewportCalculatorClass = Core.ViewportCalculator || FallbackViewport;
+
+  const lineHeightCache = new LineHeightCacheClass({ defaultLineHeight: 20 });
+  const gutterRenderer = new GutterRendererClass({ defaultLineHeight: 20 });
+  const viewportCalculator = new ViewportCalculatorClass({ overscan: 8, defaultLineHeight: 20 });
+  const editorScheduler = new RenderSchedulerClass({ debounceMs: 0 });
+
+  let lastViewport = null;
+  let currentDocumentLineHeights = [];
+
   const measureDiv = document.createElement('div');
   measureDiv.id = 'measureDiv';
   measureDiv.style.cssText = `
@@ -176,14 +226,46 @@
   `;
   document.body.appendChild(measureDiv);
 
-  function updateLineNumbers() {
-    const lines = codeEditor.value.split('\n');
+  function measureUncachedLines(uncachedLines) {
+    if (!uncachedLines || uncachedLines.length === 0) return [];
+    const width = codeEditor.clientWidth;
+    if (width > 0) {
+      measureDiv.style.width = width + 'px';
+    }
+    measureDiv.innerHTML = uncachedLines.map(line => `<div>${escapeHtml(line) || '&nbsp;'}</div>`).join('');
+    const children = measureDiv.children;
+    const heights = new Array(uncachedLines.length);
+    for (let i = 0; i < uncachedLines.length; i++) {
+      heights[i] = children[i] ? children[i].getBoundingClientRect().height : 20;
+    }
+    return heights;
+  }
+
+  function getDiagnosticErrorLines() {
     const curBase = currentFile.split('/').pop();
-    const errLines = new Set(
+    return new Set(
       diagnostics
         .filter(d => (!d.file || d.file === currentFile || d.file.endsWith(curBase)) && d.severity === 'error')
         .map(d => d.line)
     );
+  }
+
+  function computeDocumentLineHeights(lines) {
+    if (!wordWrap) {
+      return new Array(lines.length).fill(20);
+    }
+    lineHeightCache.setWidth(codeEditor.clientWidth);
+    const heights = new Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+      heights[i] = lineHeightCache.get(lines[i]);
+    }
+    return heights;
+  }
+
+  function renderEditorUpdates() {
+    if (!codeEditor || !highlightLayer) return;
+    const lines = codeEditor.value.split('\n');
+    const errLines = getDiagnosticErrorLines();
 
     if (!wordWrap) {
       codeEditor.style.whiteSpace = 'pre';
@@ -195,60 +277,109 @@
       highlightLayer.style.overflowWrap = 'normal';
       highlightLayer.style.wordBreak = 'normal';
       highlightLayer.style.overflowX = 'auto';
+    } else {
+      codeEditor.style.whiteSpace = 'pre-wrap';
+      codeEditor.style.overflowWrap = 'break-word';
+      codeEditor.style.wordBreak = 'break-word';
+      codeEditor.style.overflowX = 'hidden';
 
-      let nums = '';
-      for (let i = 1; i <= lines.length; i++) {
-        const isErr = errLines.has(i);
-        nums += `<div class="${isErr ? 'err-line' : ''}" style="height:20px;line-height:20px;">${i}</div>`;
+      highlightLayer.style.whiteSpace = 'pre-wrap';
+      highlightLayer.style.overflowWrap = 'break-word';
+      highlightLayer.style.wordBreak = 'break-word';
+      highlightLayer.style.overflowX = 'hidden';
+    }
+
+    currentDocumentLineHeights = computeDocumentLineHeights(lines);
+
+    const vp = viewportCalculator.compute(
+      currentDocumentLineHeights,
+      codeEditor.scrollTop,
+      codeEditor.clientHeight
+    );
+    lastViewport = vp;
+
+    // Under word-wrap, measure uncached lines in the visible slice
+    if (wordWrap && vp.endIndex > vp.startIndex) {
+      const sliceLines = lines.slice(vp.startIndex, vp.endIndex);
+      const measuredHeights = lineHeightCache.getLineHeights(sliceLines, measureUncachedLines);
+      let sliceModified = false;
+      for (let j = 0; j < measuredHeights.length; j++) {
+        const lineIdx = vp.startIndex + j;
+        if (currentDocumentLineHeights[lineIdx] !== measuredHeights[j]) {
+          currentDocumentLineHeights[lineIdx] = measuredHeights[j];
+          sliceModified = true;
+        }
       }
-      lineNumbers.innerHTML = nums;
-      syncHighlightDimensions();
-      return;
+      if (sliceModified) {
+        let newTop = 0;
+        for (let i = 0; i < vp.startIndex; i++) newTop += currentDocumentLineHeights[i];
+        let newBottom = 0;
+        for (let i = vp.endIndex; i < lines.length; i++) newBottom += currentDocumentLineHeights[i];
+        vp.topOffset = newTop;
+        vp.bottomOffset = newBottom;
+      }
     }
 
-    // Word Wrap is ON
-    codeEditor.style.whiteSpace = 'pre-wrap';
-    codeEditor.style.overflowWrap = 'break-word';
-    codeEditor.style.wordBreak = 'break-word';
-    codeEditor.style.overflowX = 'hidden';
-
-    highlightLayer.style.whiteSpace = 'pre-wrap';
-    highlightLayer.style.overflowWrap = 'break-word';
-    highlightLayer.style.wordBreak = 'break-word';
-    highlightLayer.style.overflowX = 'hidden';
-
-    const width = codeEditor.clientWidth;
-    if (width > 0) {
-      measureDiv.style.width = width + 'px';
+    // Gutter update with spacer divs
+    const visibleHeights = currentDocumentLineHeights.slice(vp.startIndex, vp.endIndex);
+    const newGutterHtml = gutterRenderer.buildGutterHtml(
+      visibleHeights,
+      errLines,
+      vp.startIndex,
+      vp.topOffset,
+      vp.bottomOffset
+    );
+    if (gutterRenderer.shouldUpdate(newGutterHtml, lineNumbers.innerHTML)) {
+      lineNumbers.innerHTML = newGutterHtml;
     }
 
-    measureDiv.innerHTML = lines.map(line => `<div>${escapeHtml(line) || '&nbsp;'}</div>`).join('');
+    // Highlight Layer update with spacer divs
+    const visibleSlice = lines.slice(vp.startIndex, vp.endIndex);
+    const isAtEnd = vp.endIndex >= lines.length && codeEditor.value.endsWith('\n');
+    const sliceContent = visibleSlice.join('\n') + (isAtEnd ? '\n ' : '');
 
-    const children = measureDiv.children;
-    let nums = '';
-    for (let i = 0; i < lines.length; i++) {
-      const lineNum = i + 1;
-      const h = children[i] ? children[i].getBoundingClientRect().height : 20;
-      const isErr = errLines.has(lineNum);
-      nums += `<div class="${isErr ? 'err-line' : ''}" style="height:${h}px;line-height:20px;">${lineNum}</div>`;
+    let highlightHtml = '';
+    if (vp.topOffset > 0) {
+      highlightHtml += `<div style="height:${vp.topOffset}px;"></div>`;
     }
-    lineNumbers.innerHTML = nums;
+    highlightHtml += highlightLatex(sliceContent);
+    if (vp.bottomOffset > 0) {
+      highlightHtml += `<div style="height:${vp.bottomOffset}px;"></div>`;
+    }
+    highlightLayer.innerHTML = highlightHtml;
+
     syncHighlightDimensions();
+  }
+
+  function updateHighlight() {
+    renderEditorUpdates();
+  }
+
+  function updateLineNumbers() {
+    renderEditorUpdates();
+  }
+
+  function scheduleEditorUpdates() {
+    editorStatus.textContent = 'Unsaved changes';
+    editorScheduler.schedule(renderEditorUpdates);
   }
 
   btnToggleWrap.onclick = () => {
     wordWrap = !wordWrap;
     btnToggleWrap.textContent = wordWrap ? '↩ Wrap: On' : '↩ Wrap: Off';
     btnToggleWrap.style.color = wordWrap ? 'var(--text-bright)' : 'var(--text-muted)';
-    updateLineNumbers();
-    updateHighlight();
+    lineHeightCache.invalidateAll();
+    renderEditorUpdates();
   };
 
   if (window.ResizeObserver) {
     new ResizeObserver(() => {
       syncHighlightDimensions();
-      if (wordWrap) {
-        updateLineNumbers();
+      if (codeEditor) {
+        if (wordWrap) {
+          lineHeightCache.setWidth(codeEditor.clientWidth);
+        }
+        renderEditorUpdates();
       }
     }).observe(codeEditor);
   }
@@ -257,12 +388,13 @@
     highlightLayer.scrollTop = codeEditor.scrollTop;
     highlightLayer.scrollLeft = codeEditor.scrollLeft;
     lineNumbers.scrollTop = codeEditor.scrollTop;
+    if (viewportCalculator.shouldUpdateOnScroll(codeEditor.scrollTop, codeEditor.clientHeight, lastViewport, currentDocumentLineHeights)) {
+      editorScheduler.schedule(renderEditorUpdates);
+    }
   });
 
   codeEditor.addEventListener('input', () => {
-    updateHighlight();
-    updateLineNumbers();
-    editorStatus.textContent = 'Unsaved changes';
+    scheduleEditorUpdates();
   });
 
   codeEditor.addEventListener('keydown', (e) => {
@@ -272,8 +404,7 @@
       const end = codeEditor.selectionEnd;
       codeEditor.value = codeEditor.value.substring(0, start) + '  ' + codeEditor.value.substring(end);
       codeEditor.selectionStart = codeEditor.selectionEnd = start + 2;
-      updateHighlight();
-      updateLineNumbers();
+      scheduleEditorUpdates();
     }
   });
 
@@ -478,8 +609,7 @@
     codeEditor.focus();
     codeEditor.setSelectionRange(targetCaret, targetCaret);
 
-    updateHighlight();
-    updateLineNumbers();
+    renderEditorUpdates();
     editorStatus.textContent = 'Unsaved changes';
     closeInsertPalette();
   }
@@ -622,8 +752,7 @@
     const rep = replaceInput.value;
 
     codeEditor.value = codeEditor.value.substring(0, m.start) + rep + codeEditor.value.substring(m.end);
-    updateHighlight();
-    updateLineNumbers();
+    renderEditorUpdates();
     editorStatus.textContent = 'Unsaved changes';
 
     performFind();
@@ -638,8 +767,7 @@
     const regex = new RegExp(escaped, flags);
 
     codeEditor.value = codeEditor.value.replace(regex, rep);
-    updateHighlight();
-    updateLineNumbers();
+    renderEditorUpdates();
     editorStatus.textContent = 'Unsaved changes';
     performFind();
   }
@@ -833,8 +961,8 @@ Welcome to your local \\LaTeX{} web editor!
         await saveFile();
         await loadFiles();
       }
-      updateHighlight();
-      updateLineNumbers();
+      lineHeightCache.invalidateAll();
+      renderEditorUpdates();
       editorStatus.textContent = 'Saved';
     } catch (err) {
       console.error('Failed to load file content:', err);

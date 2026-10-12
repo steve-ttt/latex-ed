@@ -12,6 +12,7 @@ func NewSPAHandler(webFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(webFS))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			fileServer.ServeHTTP(w, r)

@@ -1,0 +1,313 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../web/dist/editor-core.js';
+
+const { LineHeightCache, RenderScheduler, GutterRenderer, ViewportCalculator } = globalThis.EditorCore;
+
+test('LineHeightCache - returns empty array for empty lines', () => {
+  const cache = new LineHeightCache();
+  const result = cache.getLineHeights([], () => []);
+  assert.deepEqual(result, []);
+});
+
+test('LineHeightCache - measures uncached lines in a single batch', () => {
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  let measureCallCount = 0;
+  let measuredItems = [];
+
+  const measureFn = (uncachedLines) => {
+    measureCallCount++;
+    measuredItems = uncachedLines;
+    return uncachedLines.map(line => (line.length > 20 ? 40 : 20));
+  };
+
+  const lines = ['short line', 'this is a much longer line that wraps around', 'another short'];
+  const heights = cache.getLineHeights(lines, measureFn);
+
+  assert.equal(measureCallCount, 1, 'measureFn should be called once');
+  assert.deepEqual(measuredItems, lines, 'all uncached lines should be passed to measureFn');
+  assert.deepEqual(heights, [20, 40, 20]);
+});
+
+test('LineHeightCache - reuses cached line heights and only measures modified lines', () => {
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  const measureFn = (uncached) => uncached.map(line => (line.length > 20 ? 40 : 20));
+
+  // Initial populate
+  cache.getLineHeights(['line one', 'line two', 'line three'], measureFn);
+
+  // User edits only line two
+  let measureCallCount = 0;
+  let measuredItems = [];
+  const trackedMeasureFn = (uncached) => {
+    measureCallCount++;
+    measuredItems = uncached;
+    return uncached.map(line => 40);
+  };
+
+  const newLines = ['line one', 'line two with new edit that wraps', 'line three'];
+  const heights = cache.getLineHeights(newLines, trackedMeasureFn);
+
+  assert.equal(measureCallCount, 1, 'should call measureFn only for the uncached line');
+  assert.deepEqual(measuredItems, ['line two with new edit that wraps']);
+  assert.deepEqual(heights, [20, 40, 20]);
+});
+
+test('LineHeightCache - invalidates cache when container width changes', () => {
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  cache.setWidth(500);
+
+  let measureCalls = 0;
+  const measureFn = (uncached) => {
+    measureCalls++;
+    return uncached.map(() => 20);
+  };
+
+  cache.getLineHeights(['alpha', 'beta'], measureFn);
+  assert.equal(measureCalls, 1);
+
+  // Same width - should be cached
+  cache.setWidth(500);
+  cache.getLineHeights(['alpha', 'beta'], measureFn);
+  assert.equal(measureCalls, 1);
+
+  // Different width - cache must be invalidated
+  cache.setWidth(300);
+  cache.getLineHeights(['alpha', 'beta'], measureFn);
+  assert.equal(measureCalls, 2, 'measureFn should be called again after width change');
+});
+
+test('LineHeightCache - invalidateAll clears all stored heights', () => {
+  const cache = new LineHeightCache();
+  let calls = 0;
+  const measureFn = (uncached) => {
+    calls++;
+    return uncached.map(() => 20);
+  };
+
+  cache.getLineHeights(['test line'], measureFn);
+  assert.equal(calls, 1);
+
+  cache.invalidateAll();
+  cache.getLineHeights(['test line'], measureFn);
+  assert.equal(calls, 2);
+});
+
+test('LineHeightCache - has and get provide clean lookup of individual line heights', () => {
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  assert.equal(cache.has('hello'), false);
+  assert.equal(cache.get('hello'), 20);
+
+  cache.getLineHeights(['hello'], () => [40]);
+  assert.equal(cache.has('hello'), true);
+  assert.equal(cache.get('hello'), 40);
+});
+
+
+test('RenderScheduler - batches and debounces rapid task calls', (t, done) => {
+  let executionCount = 0;
+  let executedValue = null;
+
+  const mockRaf = (fn) => setTimeout(fn, 1);
+  const scheduler = new RenderScheduler({
+    debounceMs: 20,
+    requestFrame: mockRaf,
+    cancelFrame: clearTimeout
+  });
+
+  scheduler.schedule(() => {
+    executionCount++;
+    executedValue = 1;
+  });
+
+  scheduler.schedule(() => {
+    executionCount++;
+    executedValue = 2;
+  });
+
+  scheduler.schedule(() => {
+    executionCount++;
+    executedValue = 3;
+  });
+
+  assert.equal(executionCount, 0, 'should not execute synchronously');
+  assert.equal(scheduler.isPending(), true);
+
+  setTimeout(() => {
+    assert.equal(executionCount, 1, 'should execute only once for batched schedules');
+    assert.equal(executedValue, 3, 'should execute the latest scheduled task');
+    assert.equal(scheduler.isPending(), false);
+    done();
+  }, 50);
+});
+
+test('RenderScheduler - flush executes pending task immediately', () => {
+  let executed = false;
+  const scheduler = new RenderScheduler({ debounceMs: 100 });
+
+  scheduler.schedule(() => {
+    executed = true;
+  });
+
+  assert.equal(executed, false);
+  scheduler.flush();
+  assert.equal(executed, true, 'flush should execute task synchronously');
+  assert.equal(scheduler.isPending(), false);
+});
+
+test('RenderScheduler - cancel aborts pending task', (t, done) => {
+  let executed = false;
+  const scheduler = new RenderScheduler({ debounceMs: 20 });
+
+  scheduler.schedule(() => {
+    executed = true;
+  });
+
+  scheduler.cancel();
+  assert.equal(scheduler.isPending(), false);
+
+  setTimeout(() => {
+    assert.equal(executed, false, 'cancelled task must not execute');
+    done();
+  }, 50);
+});
+
+test('GutterRenderer - builds correct HTML for lines and error states', () => {
+  const renderer = new GutterRenderer({ defaultLineHeight: 20 });
+  const lineHeights = [20, 40, 20];
+  const errorLines = new Set([2]);
+
+  const html = renderer.buildGutterHtml(lineHeights, errorLines);
+
+  assert.match(html, /<div class="" style="height:20px;line-height:20px;">1<\/div>/);
+  assert.match(html, /<div class="err-line" style="height:40px;line-height:20px;">2<\/div>/);
+  assert.match(html, /<div class="" style="height:20px;line-height:20px;">3<\/div>/);
+});
+
+test('GutterRenderer - shouldUpdate avoids redundant DOM replacements', () => {
+  const renderer = new GutterRenderer();
+  assert.equal(renderer.shouldUpdate('<div>1</div>', '<div>1</div>'), false);
+  assert.equal(renderer.shouldUpdate('<div>1</div>', '<div>2</div>'), true);
+  assert.equal(renderer.shouldUpdate('<div>1</div>', ''), true);
+});
+
+test('GutterRenderer - respects startIndex for virtualized line numbering', () => {
+  const renderer = new GutterRenderer({ defaultLineHeight: 20 });
+  const lineHeights = [20, 20];
+  const errorLines = new Set([11]); // Error on line 11 (startIndex 9 + index 1 + 1)
+
+  const html = renderer.buildGutterHtml(lineHeights, errorLines, 9);
+
+  assert.match(html, /<div class="" style="height:20px;line-height:20px;">10<\/div>/);
+  assert.match(html, /<div class="err-line" style="height:20px;line-height:20px;">11<\/div>/);
+});
+
+test('GutterRenderer - prepends and appends spacer divs when topOffset and bottomOffset are provided', () => {
+  const renderer = new GutterRenderer({ defaultLineHeight: 20 });
+  const lineHeights = [20];
+  const html = renderer.buildGutterHtml(lineHeights, new Set(), 5, 100, 200);
+
+  assert.match(html, /^<div style="height:100px;"><\/div>/);
+  assert.match(html, /<div class="" style="height:20px;line-height:20px;">6<\/div>/);
+  assert.match(html, /<div style="height:200px;"><\/div>$/);
+});
+
+
+test('RenderScheduler - debounceMs 0 runs on next animation frame without delay', (t, done) => {
+  let executed = false;
+  const mockRaf = (fn) => setTimeout(fn, 1);
+  const scheduler = new RenderScheduler({
+    debounceMs: 0,
+    requestFrame: mockRaf,
+    cancelFrame: clearTimeout
+  });
+
+  scheduler.schedule(() => {
+    executed = true;
+  });
+
+  assert.equal(executed, false, 'should run asynchronously via frame');
+  setTimeout(() => {
+    assert.equal(executed, true, 'should execute on next frame');
+    done();
+  }, 10);
+});
+
+test('ViewportCalculator - returns zero bounds for empty or invalid input', () => {
+  const calc = new ViewportCalculator();
+  const res = calc.compute([], 0, 400);
+  assert.deepEqual(res, {
+    startIndex: 0,
+    endIndex: 0,
+    topOffset: 0,
+    bottomOffset: 0,
+    totalHeight: 0
+  });
+});
+
+test('ViewportCalculator - computes full range when all lines fit in viewport', () => {
+  const calc = new ViewportCalculator({ overscan: 5, defaultLineHeight: 20 });
+  // 10 lines of 20px = 200px total. clientHeight = 400px.
+  const lineHeights = new Array(10).fill(20);
+  const res = calc.compute(lineHeights, 0, 400);
+
+  assert.equal(res.startIndex, 0);
+  assert.equal(res.endIndex, 10);
+  assert.equal(res.topOffset, 0);
+  assert.equal(res.bottomOffset, 0);
+  assert.equal(res.totalHeight, 200);
+});
+
+test('ViewportCalculator - calculates visible slice and offsets for scrolled uniform lines', () => {
+  const calc = new ViewportCalculator({ overscan: 2, defaultLineHeight: 20 });
+  // 100 lines of 20px = 2000px total.
+  // scrollTop = 400 (line 20 starts at 400).
+  // clientHeight = 100 (lines 20..24 are visible: 5 lines).
+  // with overscan = 2:
+  // startIndex = 20 - 2 = 18.
+  // endIndex = 24 + 1 + 2 = 27.
+  const lineHeights = new Array(100).fill(20);
+  const res = calc.compute(lineHeights, 400, 100);
+
+  assert.equal(res.startIndex, 18);
+  assert.equal(res.endIndex, 27);
+  assert.equal(res.topOffset, 18 * 20); // 360px
+  assert.equal(res.bottomOffset, (100 - 27) * 20); // 73 * 20 = 1460px
+  assert.equal(res.totalHeight, 2000);
+  // Total of offsets + rendered slice height must equal totalHeight
+  const sliceHeight = (res.endIndex - res.startIndex) * 20; // 9 * 20 = 180px
+  assert.equal(res.topOffset + sliceHeight + res.bottomOffset, res.totalHeight);
+});
+
+test('ViewportCalculator - handles variable line heights (wrapped lines)', () => {
+  const calc = new ViewportCalculator({ overscan: 1, defaultLineHeight: 20 });
+  // Lines: [20, 20, 60, 20, 40, 20] -> cum: [20, 40, 100, 120, 160, 180]
+  const lineHeights = [20, 20, 60, 20, 40, 20];
+  // scrollTop = 50 (inside line 2, which runs 40..100)
+  // clientHeight = 60 (spans 50..110, so visible lines are 2, 3)
+  // overscan = 1:
+  // startIndex = max(0, 2 - 1) = 1
+  // endIndex = min(6, 3 + 1 + 1) = 5 (lines 1, 2, 3, 4)
+  const res = calc.compute(lineHeights, 50, 60);
+
+  assert.equal(res.startIndex, 1);
+  assert.equal(res.endIndex, 5);
+  assert.equal(res.topOffset, 20); // line 0
+  assert.equal(res.bottomOffset, 20); // line 5
+  assert.equal(res.totalHeight, 180);
+});
+
+test('ViewportCalculator - shouldUpdateOnScroll prevents unnecessary updates within overscan', () => {
+  const calc = new ViewportCalculator({ overscan: 5, defaultLineHeight: 20 });
+  const lineHeights = new Array(100).fill(20);
+  const vp = calc.compute(lineHeights, 400, 200);
+
+  // Tiny scroll of 10px within buffer should not trigger update
+  assert.equal(calc.shouldUpdateOnScroll(410, 200, vp, lineHeights), false);
+  assert.equal(calc.shouldUpdateOnScroll(390, 200, vp, lineHeights), false);
+
+  // Large scroll outside buffer must trigger update
+  assert.equal(calc.shouldUpdateOnScroll(100, 200, vp, lineHeights), true);
+  assert.equal(calc.shouldUpdateOnScroll(800, 200, vp, lineHeights), true);
+});
+
