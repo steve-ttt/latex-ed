@@ -359,6 +359,42 @@ func (s *Server) handleCompile(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(resultJson)
 }
 
+// resolveNamedPDF maps a client-supplied path to one PDF inside the workspace.
+// SafePath runs before any cache lookup, so a traversal URL cannot be answered
+// by a cache file that merely shares the basename. A path in a subdirectory is
+// never replaced by .latex-cache/<basename>: that cache name is only the file
+// name, and it can belong to a different document.
+func (s *Server) resolveNamedPDF(requestedFile string) (string, int, string) {
+	if !strings.HasSuffix(strings.ToLower(requestedFile), ".pdf") {
+		return "", http.StatusBadRequest, "only PDF files may be requested"
+	}
+
+	safePath, err := s.ws.SafePath(requestedFile)
+	if err != nil {
+		return "", http.StatusForbidden, "access denied"
+	}
+	if fi, statErr := os.Stat(safePath); statErr == nil && !fi.IsDir() {
+		return safePath, http.StatusOK, ""
+	}
+
+	rel, relErr := filepath.Rel(s.ws.RootDir(), safePath)
+	if relErr != nil {
+		return "", http.StatusInternalServerError, "invalid path resolution"
+	}
+	// Bare filename only. pdflatex writes .latex-cache/<name>.pdf, and the copy
+	// next to the source may be missing. A directory request must 404 rather
+	// than borrow another document's cache file.
+	if strings.ContainsAny(rel, `/\`) {
+		return "", http.StatusNotFound, "no compiled PDF found"
+	}
+
+	cacheCandidate := filepath.Join(s.ws.RootDir(), ".latex-cache", filepath.Base(rel))
+	if fi, statErr := os.Stat(cacheCandidate); statErr == nil && !fi.IsDir() {
+		return cacheCandidate, http.StatusOK, ""
+	}
+	return "", http.StatusNotFound, "no compiled PDF found"
+}
+
 func (s *Server) handlePdf(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -374,28 +410,12 @@ func (s *Server) handlePdf(w http.ResponseWriter, r *http.Request) {
 	var pdfPath string
 
 	if requestedFile != "" {
-		// Only allow PDF files (SEC-01)
-		if !strings.HasSuffix(strings.ToLower(requestedFile), ".pdf") {
-			http.Error(w, "only PDF files may be requested", http.StatusBadRequest)
+		resolved, status, msg := s.resolveNamedPDF(requestedFile)
+		if status != http.StatusOK {
+			http.Error(w, msg, status)
 			return
 		}
-
-		// 1. Look in cache directory by base name only (immune to path traversal)
-		cleanBase := filepath.Base(requestedFile)
-		cacheCandidate := filepath.Join(s.ws.RootDir(), ".latex-cache", cleanBase)
-		if fi, err := os.Stat(cacheCandidate); err == nil && !fi.IsDir() {
-			pdfPath = cacheCandidate
-		} else {
-			// 2. Resolve through SafePath to ensure containment inside workspace
-			safePath, err := s.ws.SafePath(requestedFile)
-			if err != nil {
-				http.Error(w, "access denied", http.StatusForbidden)
-				return
-			}
-			if fi, err := os.Stat(safePath); err == nil && !fi.IsDir() {
-				pdfPath = safePath
-			}
-		}
+		pdfPath = resolved
 	}
 
 	if pdfPath == "" {
