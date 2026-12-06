@@ -227,6 +227,30 @@ func (s *Server) handleTemplate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(content))
 }
 
+// decodeJSON reads one JSON value from the request body, limited to limit bytes.
+// An empty body leaves dst unchanged and returns true, which is how
+// POST /api/compile accepts "compile the default file".
+// Malformed JSON is 400 and an oversized body is 413.
+// Handlers must call this instead of ignoring Decoder.Decode. POST /api/directories
+// copied the pre-7ea4288 compile handler and answered bad JSON with "missing path".
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if r.Body == nil {
+		return true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	err := json.NewDecoder(r.Body).Decode(dst)
+	if err == nil || errors.Is(err, io.EOF) {
+		return true
+	}
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		http.Error(w, "request payload too large", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	http.Error(w, fmt.Sprintf("invalid json payload: %v", err), http.StatusBadRequest)
+	return false
+}
+
 type directoryPayload struct {
 	Path string `json:"path"`
 }
@@ -237,12 +261,12 @@ func (s *Server) handleDirectories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	path := r.URL.Query().Get("path")
-	if path == "" && r.Body != nil {
+	if path == "" {
 		var req directoryPayload
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSON(w, r, 1<<20, &req) {
+			return
+		}
 		path = req.Path
 	}
 
@@ -274,22 +298,9 @@ func (s *Server) handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Limit compile payload to 1MB (REL-02)
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var reqBody compilePayload
-	if r.Body != nil {
-		dec := json.NewDecoder(r.Body)
-		if err := dec.Decode(&reqBody); err != nil && !errors.Is(err, io.EOF) {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(err, &maxBytesErr) {
-				http.Error(w, "request payload too large", http.StatusRequestEntityTooLarge)
-				return
-			}
-			// Reject malformed JSON explicitly (REL-03)
-			http.Error(w, fmt.Sprintf("invalid json payload: %v", err), http.StatusBadRequest)
-			return
-		}
+	if !decodeJSON(w, r, 1<<20, &reqBody) {
+		return
 	}
 
 	// Validate main file input path (SEC-05)
@@ -500,11 +511,8 @@ func (s *Server) handleSyncTexForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var q synctex.ForwardQuery
-	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, 1<<20, &q) {
 		return
 	}
 
@@ -553,11 +561,8 @@ func (s *Server) handleSyncTexInverse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var q synctex.InverseQuery
-	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, 1<<20, &q) {
 		return
 	}
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -483,6 +484,63 @@ func TestServer_DirectoriesAPI(t *testing.T) {
 	}
 }
 
+func TestServer_Directories_RejectsBadJSON(t *testing.T) {
+	srv, _, tmpDir := setupTestServer(t)
+	handler := srv.Routes()
+
+	// Malformed JSON must be 400 "invalid json", not 400 "missing path".
+	// Commit 2ac51cf added this endpoint after 7ea4288 had already fixed the
+	// same swallowed-decode bug on POST /api/compile.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/directories", bytes.NewBufferString(`{invalid-json`))
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "invalid json") {
+		t.Errorf("malformed directory JSON: status %d body %q, want 400 containing %q", badRec.Code, badRec.Body.String(), "invalid json")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "invalid-json")); err == nil {
+		t.Errorf("malformed JSON created a directory")
+	}
+
+	// A long JSON string, not a one-byte syntax error, so the size limit is what fires.
+	over := append([]byte(`{"path":"`), bytes.Repeat([]byte("a"), (1<<20)+64)...)
+	overReq := httptest.NewRequest(http.MethodPost, "/api/directories", bytes.NewReader(over))
+	overRec := httptest.NewRecorder()
+	handler.ServeHTTP(overRec, overReq)
+	if overRec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized directory body: status %d body %q, want 413", overRec.Code, overRec.Body.String())
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/directories", bytes.NewBufferString(`{"path":"from-json"}`))
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusCreated {
+		t.Errorf("valid directory JSON: status %d body %q", okRec.Code, okRec.Body.String())
+	}
+}
+
+func TestServer_SyncTex_RejectsOversizedJSON(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	handler := srv.Routes()
+
+	over := append([]byte(`{"file":"`), bytes.Repeat([]byte("a"), (1<<20)+64)...)
+	req := httptest.NewRequest(http.MethodPost, "/api/synctex/forward", bytes.NewReader(over))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized synctex body: status %d body %q, want 413", rec.Code, rec.Body.String())
+	}
+}
+
+func TestJSONDecodeErrorsAreNotIgnored(t *testing.T) {
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(src, []byte("_ = json.NewDecoder")) || bytes.Contains(src, []byte("_ = json.Unmarshal")) {
+		t.Fatal("do not ignore JSON decode errors. Call decodeJSON, which responds 400 for malformed JSON and 413 when the body exceeds the limit. POST /api/directories repeated the bug POST /api/compile had already fixed in 7ea4288.")
+	}
+}
+
 func TestServer_CreateFileInSubdirectoryAPI(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	handler := srv.Routes()
@@ -652,6 +710,3 @@ func TestServer_CreateFileWithCustomTemplate(t *testing.T) {
 		t.Errorf("expected paper.tex to contain custom template, got %q", string(data))
 	}
 }
-
-
-
