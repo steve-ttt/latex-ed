@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import '../web/dist/editor-core.js';
 
 const { LineHeightCache, RenderScheduler, GutterRenderer, ViewportCalculator } = globalThis.EditorCore;
@@ -295,6 +296,34 @@ test('ViewportCalculator - handles variable line heights (wrapped lines)', () =>
   assert.equal(res.topOffset, 20); // line 0
   assert.equal(res.bottomOffset, 20); // line 5
   assert.equal(res.totalHeight, 180);
+});
+
+test('ViewportCalculator - offsetBeforeLine sums measured heights, not a fixed 20px', () => {
+  const calc = new ViewportCalculator({ defaultLineHeight: 20 });
+  // Five wrapped lines at 40px, then short lines. Jumping to 1-based line 10
+  // with five lines of context scrolls to the top of line 6 (index 5).
+  const heights = [40, 40, 40, 40, 40, 20, 20, 20, 20, 20];
+  const linesBefore = 10 - 5;
+  const measured = calc.offsetBeforeLine(heights, linesBefore);
+  const constantHeight = Math.max(0, linesBefore * 20);
+
+  assert.equal(measured, 200);
+  assert.notEqual(measured, constantHeight);
+  assert.equal(calc.offsetBeforeLine(heights, 0), 0);
+  assert.equal(calc.offsetBeforeLine(heights, -4), 0);
+  // Uniform lines stay on the old 20px grid.
+  assert.equal(calc.offsetBeforeLine(new Array(10).fill(20), 5), 100);
+});
+
+test('app.js scrolls to a line with offsetBeforeLine', () => {
+  const src = fs.readFileSync(new URL('../web/dist/app.js', import.meta.url), 'utf8');
+  const oldFormula = /\((?:lineNumber|lineIndex) - 5\) \* lineHeight/;
+  assert.equal(
+    oldFormula.test(src),
+    false,
+    'Do not scroll with (line - 5) * lineHeight. Word wrap is on by default and lines are not 20px. Call ViewportCalculator.offsetBeforeLine(lineHeights, linesBefore).'
+  );
+  assert.match(src, /offsetBeforeLine\(/);
 });
 
 test('ViewportCalculator - shouldUpdateOnScroll prevents unnecessary updates within overscan', () => {

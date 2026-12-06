@@ -191,6 +191,13 @@
       };
     }
     shouldUpdateOnScroll() { return true; }
+    offsetBeforeLine(heights, lineIndex) {
+      if (!Array.isArray(heights) || lineIndex <= 0) return 0;
+      const last = Math.min(lineIndex, heights.length);
+      let y = 0;
+      for (let i = 0; i < last; i++) y += heights[i] || 20;
+      return y;
+    }
   };
 
   const LineHeightCacheClass = Core.LineHeightCache || FallbackCache;
@@ -727,11 +734,7 @@
 
     const textBefore = codeEditor.value.substring(0, m.start);
     const lineIndex = textBefore.split('\n').length - 1;
-    const lineHeight = 20;
-    const targetScroll = Math.max(0, (lineIndex - 5) * lineHeight);
-    codeEditor.scrollTop = targetScroll;
-    highlightLayer.scrollTop = targetScroll;
-    lineNumbers.scrollTop = targetScroll;
+    applyEditorScroll(editorScrollTop(lineIndex - 5));
   }
 
   function nextMatch() {
@@ -1171,9 +1174,21 @@ Welcome to your local \\LaTeX{} web editor!
 
     codeEditor.focus();
     codeEditor.setSelectionRange(charOffset, charOffset);
+    applyEditorScroll(editorScrollTop(lineNumber - 5));
+  }
 
-    const lineHeight = 20;
-    const targetScroll = Math.max(0, (lineNumber - 5) * lineHeight);
+  function editorScrollTop(linesBefore) {
+    const lines = codeEditor.value.split('\n');
+    const count = Math.max(0, linesBefore);
+    if (wordWrap && count > 0) {
+      lineHeightCache.setWidth(codeEditor.clientWidth);
+      lineHeightCache.getLineHeights(lines.slice(0, count), measureUncachedLines);
+    }
+    return viewportCalculator.offsetBeforeLine(computeDocumentLineHeights(lines), count);
+  }
+
+  function applyEditorScroll(top) {
+    const targetScroll = Math.max(0, top || 0);
     codeEditor.scrollTop = targetScroll;
     highlightLayer.scrollTop = targetScroll;
     lineNumbers.scrollTop = targetScroll;

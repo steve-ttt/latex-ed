@@ -297,6 +297,21 @@
       };
     }
 
+    // Pixel offset of the line at lineIndex (0-based). Sums measured heights
+    // so a wrapped line is not treated as 20px.
+    offsetBeforeLine(lineHeights, lineIndex) {
+      if (!Array.isArray(lineHeights) || lineIndex <= 0) {
+        return 0;
+      }
+      const last = Math.min(lineIndex, lineHeights.length);
+      let y = 0;
+      for (let i = 0; i < last; i++) {
+        const h = lineHeights[i];
+        y += (typeof h === 'number' && h > 0) ? h : this.defaultLineHeight;
+      }
+      return y;
+    }
+
     shouldUpdateOnScroll(scrollTop, clientHeight, lastViewport, lineHeights) {
       if (!lastViewport || lastViewport.startIndex === undefined) return true;
       if (!Array.isArray(lineHeights) || lineHeights.length === 0) return true;
