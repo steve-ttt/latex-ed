@@ -181,9 +181,11 @@ latex-editor/
 │   ├── templates/           # OS-aware template resolution & built-in HOW-TO template
 │   └── workspace/           # Canonical path containment, symlink escape checks, file CRUD
 └── web/
-    ├── dist/                # Embedded static assets (app.js, style.css, index.html)
+    ├── dist/                # UI source, embedded as-is (app.js, editor-core.js, style.css, index.html)
     └── embed.go             # Go 1.16+ //go:embed integration
 ```
+
+`web/dist` is the interface you edit. It is not a build output. A bundler configured to write there with an empty output directory deletes the editor that the binary serves.
 
 ---
 

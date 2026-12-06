@@ -25,22 +25,12 @@ A local-first, zero-cloud LaTeX editor running as a local web service (like Jupy
 │   │   ├── fs.go                # Project file operations & path traversal guards
 │   │   └── fs_test.go           # Security & file system unit tests
 │   └── server/
-│       ├── server.go            # HTTP routes, SSE/WebSocket compilation stream
-│       ├── handlers.go          # REST API endpoints (/api/compile, /api/files, /api/synctex)
-│       ├── embedded.go          # go:embed web/dist binding
+│       ├── server.go            # HTTP routes, SSE compilation stream, REST endpoints
+│       ├── embedded.go          # SPA handler for the embedded UI
 │       └── server_test.go       # HTTP integration tests
-├── web/                         # Frontend UI (built & embedded into Go binary)
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── index.html
-│   └── src/
-│       ├── components/
-│       │   ├── Editor.tsx       # CodeMirror 6 (LaTeX syntax, error gutters, line numbers)
-│       │   ├── Viewer.tsx       # PDF.js canvas viewer & SyncTeX click layer
-│       │   ├── FileTree.tsx     # Project file navigation
-│       │   └── LogPanel.tsx     # Structured diagnostics & raw log viewer
-│       ├── App.tsx              # Split-pane layout & state coordination
-│       └── main.tsx
+├── web/                         # UI source, embedded as-is (no frontend build)
+│   ├── dist/                    # index.html, app.js, editor-core.js, style.css
+│   └── embed.go                 # go:embed web/dist
 ├── Makefile                     # Standard unix targets: test, build, run
 ├── TODO.md                      # This roadmap & progress tracker
 └── go.mod
@@ -54,7 +44,7 @@ A local-first, zero-cloud LaTeX editor running as a local web service (like Jupy
 - **Port:** Default `8081` (configurable via `-port` flag).
 - **Toolchain Philosophy:** Unix philosophy — execute host tools (`pdflatex`, `synctex`, `bibtex`) with standard I/O pipes.
 - **Build Isolation:** Output artifacts (`.aux`, `.log`, `.out`, `.pdf`) are directed to an isolated `.latex-cache/` directory to keep source directories clean.
-- **Frontend Stack:** Lightweight Vite + TypeScript + CodeMirror 6 + PDF.js.
+- **Frontend Stack:** Hand-written HTML, CSS, and JavaScript in `web/dist/`, embedded into the binary with `go:embed`. There is no frontend build step.
 - **Packaging:** `go:embed` compiles `web/dist/` directly into the final standalone Go binary.
 
 ---
