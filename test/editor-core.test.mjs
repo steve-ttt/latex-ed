@@ -403,6 +403,27 @@ test('a 7000-line layout measures a bounded batch, not every line', () => {
     return measure(batch);
   }, 120000, 640, { cache, measureBudget: 64, width: 480, overscan: 8, defaultLineHeight: 20 });
   assert.ok(measured <= 64, `scrolling after a width change measured ${measured} lines`);
+
+  const opts = { cache, measureBudget: 64, width: 480, overscan: 8, defaultLineHeight: 20 };
+  let vp = null;
+  for (let n = 0; n < 200; n++) {
+    vp = layoutWrappedDocument(lines, measure, 0, 640, opts);
+    if (vp.pending === 0) break;
+  }
+  assert.equal(vp.pending, 0, 'the cache must eventually cover every line so the gutter can line up');
+  lines[4] = lines[4] + ' edited';
+  measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 0, 640, opts);
+  assert.ok(measured <= 4, `one edited line measured ${measured} lines`);
+  measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 200000, 640, opts);
+  assert.equal(measured, 0, `a scroll measured ${measured} lines after the cache was warm`);
 });
 
 test('bounded measurement still lines the gutter up once heights are cached', () => {
