@@ -352,6 +352,13 @@
     highlightLayer.innerHTML = highlightHtml;
 
     syncHighlightDimensions();
+    // The scroll listener assigns these while the overlay can still be shorter
+    // than the textarea. The browser clamps that value, and replacing the
+    // highlight HTML does not repeat it, so the caret moves in text this
+    // overlay is not showing. Assign again now that the overlay is laid out.
+    highlightLayer.scrollTop = codeEditor.scrollTop;
+    highlightLayer.scrollLeft = codeEditor.scrollLeft;
+    lineNumbers.scrollTop = codeEditor.scrollTop;
   }
 
   function updateHighlight() {
