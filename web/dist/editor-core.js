@@ -58,6 +58,12 @@
       return this.cache.has(line) ? this.cache.get(line) : this.defaultLineHeight;
     }
 
+    set(line, height) {
+      const h = (typeof height === 'number' && height > 0) ? height : this.defaultLineHeight;
+      this.cache.set(line, h);
+      return h;
+    }
+
     /**
      * Resolves heights for all given lines.
      * Reuses cached measurements and only invokes measureFn for uncached lines.
@@ -337,19 +343,74 @@
     }
   }
 
-  // Measure every line, then place the window. Measuring only the visible
-  // slice leaves wrapped lines above it at the default 20px, and the gutter
-  // is then one line out of step with the text at the bottom.
+  // Place the window from cached line heights. Measure at most `measureBudget`
+  // uncached lines per call: the ones on screen, then the earliest lines still
+  // missing above them. Measuring every line here freezes a multi-thousand-line
+  // file; leaving the lines above the window at the default 20px forever puts
+  // the gutter a line off once those lines wrap. Callers repeat until pending
+  // is 0 so the cache fills without a single layout of the whole document.
   function layoutWrappedDocument(lines, measureFn, scrollTop, clientHeight, options) {
     const opts = options || {};
     const defaultLineHeight = opts.defaultLineHeight || 20;
     const overscan = opts.overscan == null ? 8 : opts.overscan;
+    const budget = opts.measureBudget == null ? 64 : opts.measureBudget;
     const cache = opts.cache || new LineHeightCache({ defaultLineHeight });
     if (opts.width) cache.setWidth(opts.width);
-    const lineHeights = cache.getLineHeights(lines, measureFn);
     const calc = opts.calculator || new ViewportCalculator({ overscan, defaultLineHeight });
-    const vp = calc.compute(lineHeights, scrollTop, clientHeight);
+
+    if (!Array.isArray(lines) || lines.length === 0) {
+      const empty = calc.compute([], scrollTop, clientHeight);
+      empty.lineHeights = [];
+      empty.pending = 0;
+      return empty;
+    }
+
+    const lineHeights = new Array(lines.length);
+    const missing = [];
+    for (let i = 0; i < lines.length; i++) {
+      const text = lines[i];
+      if (cache.has(text)) {
+        lineHeights[i] = cache.get(text);
+      } else {
+        lineHeights[i] = defaultLineHeight;
+        missing.push(i);
+      }
+    }
+
+    let vp = calc.compute(lineHeights, scrollTop, clientHeight);
+
+    if (missing.length > 0 && budget > 0 && typeof measureFn === 'function') {
+      const chosen = [];
+      const chosenSet = new Set();
+      const take = (index) => {
+        if (chosen.length >= budget || chosenSet.has(index)) return;
+        if (cache.has(lines[index])) return;
+        chosenSet.add(index);
+        chosen.push(index);
+      };
+      const start = vp.startIndex || 0;
+      const end = vp.endIndex == null ? lines.length : vp.endIndex;
+      for (let i = start; i < end; i++) take(i);
+      for (let k = 0; k < missing.length && chosen.length < budget; k++) take(missing[k]);
+
+      if (chosen.length > 0) {
+        const measured = measureFn(chosen.map((index) => lines[index])) || [];
+        for (let j = 0; j < chosen.length; j++) {
+          lineHeights[chosen[j]] = cache.set(lines[chosen[j]], measured[j]);
+        }
+        for (let i = 0; i < lines.length; i++) {
+          if (cache.has(lines[i])) lineHeights[i] = cache.get(lines[i]);
+        }
+        vp = calc.compute(lineHeights, scrollTop, clientHeight);
+      }
+    }
+
+    let pending = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (!cache.has(lines[i])) pending++;
+    }
     vp.lineHeights = lineHeights;
+    vp.pending = pending;
     return vp;
   }
 

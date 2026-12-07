@@ -379,6 +379,73 @@ test('app.js measures every line before placing the gutter', () => {
   );
 });
 
+test('a 7000-line layout measures a bounded batch, not every line', () => {
+  const { LineHeightCache, layoutWrappedDocument } = globalThis.EditorCore;
+  const lines = [];
+  for (let i = 0; i < 7000; i++) {
+    lines.push(i % 3 === 0 ? `Line ${i}: ${'wrapped word '.repeat(24)}` : `L${i}`);
+  }
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  const measure = (batch) => batch.map((line) => (line.length > 40 ? 40 : 20));
+
+  let measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 0, 640, { cache, measureBudget: 64, width: 520, overscan: 8, defaultLineHeight: 20 });
+  assert.ok(measured <= 64, `opening the document measured ${measured} lines; a 7000-line file must not lay out every line on the first pass`);
+
+  // A width change drops the cache. The next scroll/layout must still be bounded.
+  cache.setWidth(480);
+  measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 120000, 640, { cache, measureBudget: 64, width: 480, overscan: 8, defaultLineHeight: 20 });
+  assert.ok(measured <= 64, `scrolling after a width change measured ${measured} lines`);
+
+  const opts = { cache, measureBudget: 64, width: 480, overscan: 8, defaultLineHeight: 20 };
+  let vp = null;
+  for (let n = 0; n < 200; n++) {
+    vp = layoutWrappedDocument(lines, measure, 0, 640, opts);
+    if (vp.pending === 0) break;
+  }
+  assert.equal(vp.pending, 0, 'the cache must eventually cover every line so the gutter can line up');
+  lines[4] = lines[4] + ' edited';
+  measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 0, 640, opts);
+  assert.ok(measured <= 4, `one edited line measured ${measured} lines`);
+  measured = 0;
+  layoutWrappedDocument(lines, (batch) => {
+    measured += batch.length;
+    return measure(batch);
+  }, 200000, 640, opts);
+  assert.equal(measured, 0, `a scroll measured ${measured} lines after the cache was warm`);
+});
+
+test('bounded measurement still lines the gutter up once heights are cached', () => {
+  const { LineHeightCache, layoutWrappedDocument } = globalThis.EditorCore;
+  const lines = ['WRAP', 'a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const measure = (batch) => batch.map((line) => (line === 'WRAP' ? 40 : 20));
+  const cache = new LineHeightCache({ defaultLineHeight: 20 });
+  let vp = null;
+  for (let n = 0; n < 20; n++) {
+    let batch = 0;
+    vp = layoutWrappedDocument(lines, (uncached) => {
+      batch = uncached.length;
+      return measure(uncached);
+    }, 120, 60, { cache, measureBudget: 2, overscan: 0, width: 400, defaultLineHeight: 20 });
+    if (vp.pending === 0 && batch === 0) break;
+  }
+  assert.equal(vp.pending, 0);
+  // Line 0 is 40px, the rest are 20. Scroll 120 is line index 5, not 6.
+  assert.equal(vp.startIndex, 5);
+  assert.equal(vp.topOffset, 120);
+});
+
 test('rebuilding the highlight reapplies the editor scroll position', () => {
   const src = fs.readFileSync(new URL('../web/dist/app.js', import.meta.url), 'utf8');
   const start = src.indexOf('function renderEditorUpdates');

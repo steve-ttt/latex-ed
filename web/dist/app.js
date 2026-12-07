@@ -274,9 +274,15 @@
           width: codeEditor.clientWidth,
           overscan: 8,
           defaultLineHeight: 20,
+          // One event may lay out only this many lines. The rest are filled
+          // in on later frames so a 7000-line file stays scrollable and editable.
+          measureBudget: 64,
         }
       );
       computeDocumentLineHeights.lastLayout = laid;
+      if (laid.pending > 0) {
+        editorScheduler.schedule(renderEditorUpdates);
+      }
       return laid.lineHeights;
     }
     lineHeightCache.setWidth(codeEditor.clientWidth);

@@ -24,6 +24,12 @@ jobs:
         with:
           node-version: "22"
 
+      # The large-document browser test drives Firefox and Chromium.
+      - name: Install browser test runner
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium firefox
+
       # Same command as the Makefile. Release used to run `go test ./...`,
       # which stays green when web/dist/editor-core.js regresses.
       - name: Test
