@@ -228,14 +228,34 @@
     font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
     font-size: 13px;
     line-height: 20px;
+    tab-size: 2;
     box-sizing: border-box;
     padding: 8px 12px;
     border: none;
   `;
   document.body.appendChild(measureDiv);
 
+  // The overlay and gutter are placed by these measurements, so the mirror must
+  // lay text out exactly as the textarea does. Copy the textarea's computed
+  // text settings rather than trusting the defaults above: a tab measured at
+  // 8 columns instead of the editor's 2 made the overlay drift away from the
+  // caret, so clicks landed on other lines and the end of a file was hidden.
+  const MEASURE_STYLE_PROPS = [
+    'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'fontStretch',
+    'lineHeight', 'letterSpacing', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform',
+    'paddingLeft', 'paddingRight', 'boxSizing',
+  ];
+  function syncMeasureStyle() {
+    const cs = window.getComputedStyle ? window.getComputedStyle(codeEditor) : null;
+    if (!cs) return;
+    for (const prop of MEASURE_STYLE_PROPS) {
+      if (cs[prop]) measureDiv.style[prop] = cs[prop];
+    }
+  }
+
   function measureUncachedLines(uncachedLines) {
     if (!uncachedLines || uncachedLines.length === 0) return [];
+    syncMeasureStyle();
     const width = codeEditor.clientWidth;
     if (width > 0) {
       measureDiv.style.width = width + 'px';
