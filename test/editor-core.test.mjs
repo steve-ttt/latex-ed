@@ -379,3 +379,26 @@ test('app.js measures every line before placing the gutter', () => {
   );
 });
 
+test('rebuilding the highlight reapplies the editor scroll position', () => {
+  const src = fs.readFileSync(new URL('../web/dist/app.js', import.meta.url), 'utf8');
+  const start = src.indexOf('function renderEditorUpdates');
+  const end = src.indexOf('function updateHighlight');
+  assert.ok(start >= 0 && end > start, 'renderEditorUpdates must exist');
+  const render = src.slice(start, end);
+  const rebuilt = render.lastIndexOf('highlightLayer.innerHTML');
+  assert.ok(rebuilt >= 0, 'renderEditorUpdates must rebuild the highlight');
+  const after = render.slice(rebuilt);
+  assert.match(
+    after,
+    /highlightLayer\.scrollTop\s*=\s*codeEditor\.scrollTop/,
+    'After the highlight HTML is replaced, set highlightLayer.scrollTop from the textarea again. ' +
+      'The scroll listener runs while the overlay is still shorter than the document, the browser clamps that assignment, ' +
+      'and the caret then moves in transparent text the overlay is not showing.'
+  );
+  assert.match(
+    after,
+    /lineNumbers\.scrollTop\s*=\s*codeEditor\.scrollTop/,
+    'The gutter has to follow the same reapplied scroll or the line numbers stay on the previous page of text.'
+  );
+});
+
