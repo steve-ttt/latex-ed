@@ -9,10 +9,16 @@
 
 (function(root, factory) {
   'use strict';
+  var api = factory();
+  // Publish on the global even when Node loads this file as CommonJS.
+  // Without web/package.json {"type":"module"}, an ESM test import takes
+  // the module.exports branch and used to leave globalThis.EditorCore unset,
+  // so the editor tests crashed before any test ran.
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = factory();
-  } else {
-    root.EditorCore = factory();
+    module.exports = api;
+  }
+  if (root) {
+    root.EditorCore = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function() {
   'use strict';
