@@ -284,6 +284,73 @@ func TestServer_Pdf_Security(t *testing.T) {
 	}
 }
 
+func TestServer_Pdf_NamedRequestDoesNotBorrowAnotherFile(t *testing.T) {
+	srv, _, tmpDir := setupTestServer(t)
+	handler := srv.Routes()
+
+	cacheDir := filepath.Join(tmpDir, ".latex-cache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Same basename as a subdirectory PDF, but different bytes. The cache
+	// file is what pdflatex writes for whichever document was compiled last.
+	if err := os.WriteFile(filepath.Join(cacheDir, "main.pdf"), []byte("%PDF cache-main"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "secret.pdf"), []byte("%PDF cache-secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "notes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "notes", "main.pdf"), []byte("%PDF notes-main"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "other.pdf"), []byte("%PDF other"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Traversal must not be answered by the cache file that shares the basename.
+	// The security check added in 7ea4288 looked up .latex-cache/<basename> first,
+	// so this request succeeded whenever that basename had been compiled.
+	travReq := httptest.NewRequest(http.MethodGet, "/api/pdf?file=../../etc/secret.pdf", nil)
+	travRec := httptest.NewRecorder()
+	handler.ServeHTTP(travRec, travReq)
+	if travRec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for traversal when cache has secret.pdf, got %d body %q", travRec.Code, travRec.Body.String())
+	}
+	if strings.Contains(travRec.Body.String(), "cache-secret") {
+		t.Errorf("traversal request returned cache bytes: %q", travRec.Body.String())
+	}
+
+	// A subdirectory PDF must not be replaced by .latex-cache/<basename>.
+	subReq := httptest.NewRequest(http.MethodGet, "/api/pdf?file=notes/main.pdf", nil)
+	subRec := httptest.NewRecorder()
+	handler.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusOK {
+		t.Errorf("expected 200 for notes/main.pdf, got %d: %s", subRec.Code, subRec.Body.String())
+	}
+	if subRec.Body.String() != "%PDF notes-main" {
+		t.Errorf("notes/main.pdf served %q, want the file next to the source", subRec.Body.String())
+	}
+
+	// Naming a file that is not there must not fall through to some other PDF.
+	missReq := httptest.NewRequest(http.MethodGet, "/api/pdf?file=missing.pdf", nil)
+	missRec := httptest.NewRecorder()
+	handler.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for missing.pdf, got %d body %q", missRec.Code, missRec.Body.String())
+	}
+
+	// A bare filename may still come from the cache when the root copy is absent.
+	bareReq := httptest.NewRequest(http.MethodGet, "/api/pdf?file=secret.pdf", nil)
+	bareRec := httptest.NewRecorder()
+	handler.ServeHTTP(bareRec, bareReq)
+	if bareRec.Code != http.StatusOK || bareRec.Body.String() != "%PDF cache-secret" {
+		t.Fatalf("bare cache fallback: status %d body %q", bareRec.Code, bareRec.Body.String())
+	}
+}
+
 func TestServer_Compile_Validation(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	handler := srv.Routes()
