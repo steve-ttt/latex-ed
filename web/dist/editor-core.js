@@ -297,6 +297,21 @@
       };
     }
 
+    // Pixel offset of the line at lineIndex (0-based). Sums measured heights
+    // so a wrapped line is not treated as 20px.
+    offsetBeforeLine(lineHeights, lineIndex) {
+      if (!Array.isArray(lineHeights) || lineIndex <= 0) {
+        return 0;
+      }
+      const last = Math.min(lineIndex, lineHeights.length);
+      let y = 0;
+      for (let i = 0; i < last; i++) {
+        const h = lineHeights[i];
+        y += (typeof h === 'number' && h > 0) ? h : this.defaultLineHeight;
+      }
+      return y;
+    }
+
     shouldUpdateOnScroll(scrollTop, clientHeight, lastViewport, lineHeights) {
       if (!lastViewport || lastViewport.startIndex === undefined) return true;
       if (!Array.isArray(lineHeights) || lineHeights.length === 0) return true;
@@ -316,10 +331,36 @@
     }
   }
 
+  // Measure every line, then place the window. Measuring only the visible
+  // slice leaves wrapped lines above it at the default 20px, and the gutter
+  // is then one line out of step with the text at the bottom.
+  function layoutWrappedDocument(lines, measureFn, scrollTop, clientHeight, options) {
+    const opts = options || {};
+    const defaultLineHeight = opts.defaultLineHeight || 20;
+    const overscan = opts.overscan == null ? 8 : opts.overscan;
+    const cache = opts.cache || new LineHeightCache({ defaultLineHeight });
+    if (opts.width) cache.setWidth(opts.width);
+    const lineHeights = cache.getLineHeights(lines, measureFn);
+    const calc = opts.calculator || new ViewportCalculator({ overscan, defaultLineHeight });
+    const vp = calc.compute(lineHeights, scrollTop, clientHeight);
+    vp.lineHeights = lineHeights;
+    return vp;
+  }
+
+  // One highlight row per gutter row. A trailing empty line needs a line box
+  // (a space after the newline), not another newline.
+  function highlightSourceForLines(lines) {
+    const text = Array.isArray(lines) ? lines.join('\n') : '';
+    if (text.endsWith('\n')) return text + ' ';
+    return text;
+  }
+
   return {
     LineHeightCache,
     RenderScheduler,
     GutterRenderer,
-    ViewportCalculator
+    ViewportCalculator,
+    layoutWrappedDocument,
+    highlightSourceForLines
   };
 });

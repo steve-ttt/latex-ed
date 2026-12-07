@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import '../web/dist/editor-core.js';
 
 const { LineHeightCache, RenderScheduler, GutterRenderer, ViewportCalculator } = globalThis.EditorCore;
@@ -297,6 +298,34 @@ test('ViewportCalculator - handles variable line heights (wrapped lines)', () =>
   assert.equal(res.totalHeight, 180);
 });
 
+test('ViewportCalculator - offsetBeforeLine sums measured heights, not a fixed 20px', () => {
+  const calc = new ViewportCalculator({ defaultLineHeight: 20 });
+  // Five wrapped lines at 40px, then short lines. Jumping to 1-based line 10
+  // with five lines of context scrolls to the top of line 6 (index 5).
+  const heights = [40, 40, 40, 40, 40, 20, 20, 20, 20, 20];
+  const linesBefore = 10 - 5;
+  const measured = calc.offsetBeforeLine(heights, linesBefore);
+  const constantHeight = Math.max(0, linesBefore * 20);
+
+  assert.equal(measured, 200);
+  assert.notEqual(measured, constantHeight);
+  assert.equal(calc.offsetBeforeLine(heights, 0), 0);
+  assert.equal(calc.offsetBeforeLine(heights, -4), 0);
+  // Uniform lines stay on the old 20px grid.
+  assert.equal(calc.offsetBeforeLine(new Array(10).fill(20), 5), 100);
+});
+
+test('app.js scrolls to a line with offsetBeforeLine', () => {
+  const src = fs.readFileSync(new URL('../web/dist/app.js', import.meta.url), 'utf8');
+  const oldFormula = /\((?:lineNumber|lineIndex) - 5\) \* lineHeight/;
+  assert.equal(
+    oldFormula.test(src),
+    false,
+    'Do not scroll with (line - 5) * lineHeight. Word wrap is on by default and lines are not 20px. Call ViewportCalculator.offsetBeforeLine(lineHeights, linesBefore).'
+  );
+  assert.match(src, /offsetBeforeLine\(/);
+});
+
 test('ViewportCalculator - shouldUpdateOnScroll prevents unnecessary updates within overscan', () => {
   const calc = new ViewportCalculator({ overscan: 5, defaultLineHeight: 20 });
   const lineHeights = new Array(100).fill(20);
@@ -309,5 +338,44 @@ test('ViewportCalculator - shouldUpdateOnScroll prevents unnecessary updates wit
   // Large scroll outside buffer must trigger update
   assert.equal(calc.shouldUpdateOnScroll(100, 200, vp, lineHeights), true);
   assert.equal(calc.shouldUpdateOnScroll(800, 200, vp, lineHeights), true);
+});
+
+test('layoutWrappedDocument keeps the gutter on the wrapped text line', () => {
+  assert.equal(typeof globalThis.EditorCore.layoutWrappedDocument, 'function',
+    'Export layoutWrappedDocument. Measuring only the visible slice leaves a wrapped line above the window at 20px, and the gutter is then one line out of step at the bottom.');
+  const lines = ['WRAP', 'a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const measure = (batch) => batch.map(line => line === 'WRAP' ? 40 : 20);
+  const vp = globalThis.EditorCore.layoutWrappedDocument(lines, measure, 120, 60, {
+    overscan: 0,
+    defaultLineHeight: 20,
+  });
+  // Line 0 is 40px, the rest are 20. Scroll 120 is the start of line index 5.
+  // Guessing 20px for the wrap starts the gutter at index 6 — one line off.
+  assert.equal(vp.startIndex, 5);
+  assert.equal(vp.topOffset, 120);
+});
+
+test('highlight text has one row per gutter line, including a trailing newline', () => {
+  assert.equal(typeof globalThis.EditorCore.highlightSourceForLines, 'function');
+  const lines = 'a\nb\n'.split('\n');
+  const text = globalThis.EditorCore.highlightSourceForLines(lines);
+  assert.equal(text.split('\n').length, lines.length, 'a trailing empty line needs a line box, not an extra line');
+  const old = lines.join('\n') + '\n ';
+  assert.equal(old.split('\n').length, lines.length + 1);
+});
+
+test('app.js measures every line before placing the gutter', () => {
+  const src = fs.readFileSync(new URL('../web/dist/app.js', import.meta.url), 'utf8');
+  assert.equal(
+    /getLineHeights\(sliceLines/.test(src),
+    false,
+    'Do not measure only the visible slice (getLineHeights(sliceLines)). Wrapped lines above the viewport stay at 20px, so at the bottom the gutter is a line off the text. Measure the whole document with getLineHeights(lines, ...).'
+  );
+  assert.match(src, /getLineHeights\(lines,/);
+  assert.equal(
+    src.includes("isAtEnd ? '\\n '"),
+    false,
+    'Do not append an extra newline to the highlight slice. The trailing empty line is already in the line list; another newline draws one more row than the gutter has.'
+  );
 });
 
