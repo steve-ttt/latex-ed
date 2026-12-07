@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,5 +52,27 @@ func TestShippedUIIsTheHandWrittenWorkbench(t *testing.T) {
 		if bytes.Contains(body, []byte("dist")) {
 			t.Errorf("%s writes to web/dist. That directory is source, not a build output; emptyOutDir would delete the shipped editor.", name)
 		}
+	}
+}
+
+// TestEditorCoreNodeSuiteActuallyRuns fails when the editor tests crash while
+// loading, which go test otherwise never sees. Removing web/package.json
+// (it had "type": "module") made Node treat web/dist/editor-core.js as
+// CommonJS. The file then set module.exports and not globalThis.EditorCore,
+// and test/editor-core.test.mjs threw before its tests were registered.
+// node --test exits non-zero for that, but a Go-only run stays green.
+func TestEditorCoreNodeSuiteActuallyRuns(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is required so the editor tests actually load")
+	}
+	cmd := exec.Command(node, "--test", "--test-reporter=tap", "test/editor-core.test.mjs")
+	cmd.Dir = ".."
+	out, err := cmd.CombinedOutput()
+	if !bytes.Contains(out, []byte("LineHeightCache - returns empty array for empty lines")) {
+		t.Fatalf("editor-core tests did not run (a load error used to report one crashed file and zero cases):\n%s", out)
+	}
+	if err != nil || !bytes.Contains(out, []byte("\n# fail 0\n")) {
+		t.Fatalf("editor-core node tests failed:\n%s", out)
 	}
 }
