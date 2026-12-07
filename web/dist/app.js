@@ -133,7 +133,8 @@
     }
 
     if (endsWithNewline) {
-      parts.push('\n ');
+      // A trailing newline must keep its empty line box, not start another line.
+      parts.push(' ');
     }
 
     return parts.join('');
@@ -261,12 +262,25 @@
     if (!wordWrap) {
       return new Array(lines.length).fill(20);
     }
-    lineHeightCache.setWidth(codeEditor.clientWidth);
-    const heights = new Array(lines.length);
-    for (let i = 0; i < lines.length; i++) {
-      heights[i] = lineHeightCache.get(lines[i]);
+    if (Core.layoutWrappedDocument) {
+      const laid = Core.layoutWrappedDocument(
+        lines,
+        measureUncachedLines,
+        codeEditor.scrollTop,
+        codeEditor.clientHeight,
+        {
+          cache: lineHeightCache,
+          calculator: viewportCalculator,
+          width: codeEditor.clientWidth,
+          overscan: 8,
+          defaultLineHeight: 20,
+        }
+      );
+      computeDocumentLineHeights.lastLayout = laid;
+      return laid.lineHeights;
     }
-    return heights;
+    lineHeightCache.setWidth(codeEditor.clientWidth);
+    return lineHeightCache.getLineHeights(lines, measureUncachedLines);
   }
 
   function renderEditorUpdates() {
@@ -298,34 +312,15 @@
 
     currentDocumentLineHeights = computeDocumentLineHeights(lines);
 
-    const vp = viewportCalculator.compute(
-      currentDocumentLineHeights,
-      codeEditor.scrollTop,
-      codeEditor.clientHeight
-    );
+    const vp = (wordWrap && computeDocumentLineHeights.lastLayout)
+      ? computeDocumentLineHeights.lastLayout
+      : viewportCalculator.compute(
+          currentDocumentLineHeights,
+          codeEditor.scrollTop,
+          codeEditor.clientHeight
+        );
+    computeDocumentLineHeights.lastLayout = null;
     lastViewport = vp;
-
-    // Under word-wrap, measure uncached lines in the visible slice
-    if (wordWrap && vp.endIndex > vp.startIndex) {
-      const sliceLines = lines.slice(vp.startIndex, vp.endIndex);
-      const measuredHeights = lineHeightCache.getLineHeights(sliceLines, measureUncachedLines);
-      let sliceModified = false;
-      for (let j = 0; j < measuredHeights.length; j++) {
-        const lineIdx = vp.startIndex + j;
-        if (currentDocumentLineHeights[lineIdx] !== measuredHeights[j]) {
-          currentDocumentLineHeights[lineIdx] = measuredHeights[j];
-          sliceModified = true;
-        }
-      }
-      if (sliceModified) {
-        let newTop = 0;
-        for (let i = 0; i < vp.startIndex; i++) newTop += currentDocumentLineHeights[i];
-        let newBottom = 0;
-        for (let i = vp.endIndex; i < lines.length; i++) newBottom += currentDocumentLineHeights[i];
-        vp.topOffset = newTop;
-        vp.bottomOffset = newBottom;
-      }
-    }
 
     // Gutter update with spacer divs
     const visibleHeights = currentDocumentLineHeights.slice(vp.startIndex, vp.endIndex);
@@ -342,8 +337,9 @@
 
     // Highlight Layer update with spacer divs
     const visibleSlice = lines.slice(vp.startIndex, vp.endIndex);
-    const isAtEnd = vp.endIndex >= lines.length && codeEditor.value.endsWith('\n');
-    const sliceContent = visibleSlice.join('\n') + (isAtEnd ? '\n ' : '');
+    const sliceContent = Core.highlightSourceForLines
+      ? Core.highlightSourceForLines(visibleSlice)
+      : visibleSlice.join('\n');
 
     let highlightHtml = '';
     if (vp.topOffset > 0) {
@@ -1179,12 +1175,7 @@ Welcome to your local \\LaTeX{} web editor!
 
   function editorScrollTop(linesBefore) {
     const lines = codeEditor.value.split('\n');
-    const count = Math.max(0, linesBefore);
-    if (wordWrap && count > 0) {
-      lineHeightCache.setWidth(codeEditor.clientWidth);
-      lineHeightCache.getLineHeights(lines.slice(0, count), measureUncachedLines);
-    }
-    return viewportCalculator.offsetBeforeLine(computeDocumentLineHeights(lines), count);
+    return viewportCalculator.offsetBeforeLine(computeDocumentLineHeights(lines), Math.max(0, linesBefore));
   }
 
   function applyEditorScroll(top) {
