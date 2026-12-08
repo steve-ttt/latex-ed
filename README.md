@@ -196,7 +196,14 @@ The codebase is built following strict Agile Test-Driven Development (TDD) with 
 ```bash
 # Run all unit, integration, and end-to-end tests with race detection
 make test
+
+# Browser end-to-end test: opens a large tab-heavy .tex file in Chromium and
+# Firefox, clicks, types and saves (needs `npm ci` and
+# `npx playwright install chromium firefox`)
+make e2e
 ```
+
+GitHub Actions (`.github/workflows/test.yml`) runs `make test` and `make e2e` on every pull request and on pushes to `main`. To stop a failing run from being merged, make the `make test` check a required status check in the branch protection rules for `main`.
 
 ### Test Coverage Highlights:
 - **`internal/compiler`:** Log parsing for standard errors, undefined control sequences, missing packages, environment mismatches, timeout cancellation, and multi-file projects.
